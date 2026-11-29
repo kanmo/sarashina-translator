@@ -1,0 +1,6 @@
+# TypeScript build output
+/dist/
+*.tsbuildinfo
+
+node_modules/
+.DS_Store

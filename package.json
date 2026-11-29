@@ -1,0 +1,12 @@
+{
+  "name": "chrome-sarashina",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p . && node scripts/copy-assets.mjs",
+    "typecheck": "tsc -p . --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  }
+}
