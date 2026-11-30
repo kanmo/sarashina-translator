@@ -24,6 +24,7 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
   const observed = new Set<Element>();
   let cacheFrame: number | undefined;
   const visible = new Set<Element>();
+  const requestedSources = new WeakMap<Text, string>();
   const backlog = new Set<Text>();
   const prepared = new WeakMap<Text, { key: string; text: string }>();
   const originals = new Map<Text, { source: string; translation: string }>();
@@ -85,6 +86,13 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     originals.delete(node);
   }
 
+  function collect(node: Text) {
+    if (originals.get(node)?.translation !== node.data && eligible(node)) {
+      requestedSources.set(node, node.data);
+    }
+    inspect(node);
+  }
+
   function inspect(node: Text) {
     const saved = originals.get(node);
     if (saved && saved.translation === node.data) {
@@ -111,7 +119,9 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
       return;
     }
 
-    backlog.add(node);
+    if (requestedSources.get(node) === node.data) {
+      backlog.add(node);
+    }
   }
 
   function scan(root: Node, visit: (node: Text) => void) {
@@ -258,7 +268,9 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     // Keep the Text node so links and page event handlers survive.
     const translation = source.replace(/\S[\s\S]*\S|\S/, () => text);
     originals.set(node, { source, translation });
-    node.data = translation;
+    if (node.data !== translation) {
+      node.data = translation;
+    }
   }
 
   function splitForBatch(node: Text, points: string[]) {
@@ -285,6 +297,9 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
       leading = 0;
       limit = regularBatchLimit;
     }
+    for (const piece of pieces) {
+      requestedSources.set(piece, piece.data);
+    }
     splitGroups.push({ node, pieces, source });
   }
 
@@ -302,7 +317,7 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
       if (inFlight.has(node) || inFlightKeys.has(node.data.trim())) {
         continue;
       }
-      if (!node.isConnected || !eligible(node) || !node.parentElement?.checkVisibility({
+      if (requestedSources.get(node) !== node.data || !node.isConnected || !eligible(node) || !node.parentElement?.checkVisibility({
         visibilityProperty: true, opacityProperty: true
       })) {
         remainingPieces.delete(node);
@@ -511,10 +526,10 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     }
   }
 
-  function queueChildren(parent: Element) {
+  function queueChildren(parent: Element, visit = inspect) {
     for (const child of parent.childNodes) {
       if (child instanceof Text) {
-        inspect(child);
+        visit(child);
       }
     }
   }
@@ -524,7 +539,8 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     if (cacheFrame === undefined) {
       cacheFrame = requestAnimationFrame(() => {
         cacheFrame = undefined;
-        visible.forEach(queueChildren);
+        visible.forEach(parent => queueChildren(parent, collect));
+        drain();
       });
     }
   }
@@ -540,6 +556,25 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     }
     drain();
   });
+
+  function trackReplacement(record: MutationRecord) {
+    if (record.removedNodes.length !== 1 || record.addedNodes.length !== 1) {
+      return;
+    }
+    const previous = record.removedNodes[0];
+    const next = record.addedNodes[0];
+    if (!(previous instanceof Text) || !(next instanceof Text) || previous.isConnected) {
+      return;
+    }
+
+    // Setting textContent replaces the Text object even when the displayed text is identical.
+    const saved = originals.get(previous);
+    if (saved && previous.data === saved.translation && next.data === saved.translation) {
+      originals.set(next, saved);
+      backlog.delete(next);
+      remainingPieces.delete(next);
+    }
+  }
 
   const changes = new MutationObserver(records => {
     let removed = false;
@@ -561,6 +596,7 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
         continue;
       }
 
+      trackReplacement(record);
       for (const root of record.removedNodes) {
         if (!root.isConnected) {
           scan(root, forget);
@@ -593,7 +629,7 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     retryNotice?.remove();
     retryNotice = undefined;
     paused = false;
-    visible.forEach(queueChildren);
+    visible.forEach(parent => queueChildren(parent));
     status("訳", "翻訳中。翻訳操作を開く");
     drain();
   }
@@ -603,6 +639,9 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     retry() {
       if (paused) {
         resume();
+      } else {
+        scan(document.body || document.documentElement, collect);
+        drain();
       }
     },
     restore() {
@@ -615,6 +654,6 @@ window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
     attributeFilter: ["lang", "translate", "contenteditable", "hidden", "inert", "aria-hidden", "class", "style"]
   });
   document.addEventListener("scroll", refresh, true);
-  scan(document.body || document.documentElement, inspect);
+  scan(document.body || document.documentElement, collect);
   resume();
 };

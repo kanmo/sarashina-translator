@@ -32,7 +32,7 @@ test("scroll failure preserves translations through retry and manual restore", a
       this.data = data;
       this.isConnected = true;
       this.parentElement = {
-        matches: () => false, closest: () => null, checkVisibility: () => true, childNodes: [this]
+        isConnected: true, matches: () => false, closest: () => null, checkVisibility: () => true, childNodes: [this]
       };
     }
   }
@@ -40,6 +40,7 @@ test("scroll failure preserves translations through retry and manual restore", a
   const first = new Text("First");
   const next = new Text("Next");
   const texts = [];
+  let mutate;
   let viewport;
   let scroll;
   let fail = true;
@@ -96,7 +97,7 @@ test("scroll failure preserves translations through retry and manual restore", a
       observe() {}
       disconnect() {}
     },
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { constructor(callback) { mutate = callback; } observe() {} disconnect() {} },
     chrome: { runtime: { id: "test-extension", async sendMessage(message) {
       if (message.type === "requestStats") {
         return { active: 0, queued: 1, quotaUntil: now + 12000 };
@@ -126,6 +127,7 @@ test("scroll failure preserves translations through retry and manual restore", a
   const restore = () => context.window.__sarashinaPageTranslation.restore();
   async function enter(node) {
     viewport([{ target: node.parentElement, isIntersecting: true }]);
+    scroll();
     await setImmediate();
   }
 
@@ -163,7 +165,9 @@ test("scroll failure preserves translations through retry and manual restore", a
 
   // Both nodes become visible in the same observer callback.
   async function enterBoth() {
+    texts.push(first, next);
     start();
+    texts.length = 0;
     viewport([first, next].map(node => ({ target: node.parentElement, isIntersecting: true })));
     await setImmediate();
     assert.deepEqual([first, next].map(node => node.data), ["訳First", "訳Next"]);
@@ -181,6 +185,48 @@ test("scroll failure preserves translations through retry and manual restore", a
   assert.equal(requests.length, 1);
   context.requestAnimationFrame = nextFrame;
 
+  // A site assigning element.textContent recreates its text node after translation.
+  const brand = new Text("Open AI");
+  requests.length = 0;
+  pendingReply = Promise.resolve({ text: "OpenAI" });
+  start();
+  await enter(brand);
+  const replacement = new Text(brand.data);
+  const parent = brand.parentElement;
+  replacement.parentElement = parent;
+  parent.childNodes = [replacement];
+  brand.isConnected = false;
+  brand.parentElement = null;
+  mutate([{ type: "childList", target: parent, removedNodes: [brand], addedNodes: [replacement] }]);
+  await setImmediate();
+  assert.deepEqual(requests, ["Open AI"]);
+  assert.equal(notice, undefined);
+  restore();
+  assert.equal(replacement.data, "Open AI");
+  pendingReply = undefined;
+
+  // A running demo changes labels at rest, even replacing entire elements.
+  const actor = new Text("actor/adk-195");
+  texts.push(actor);
+  requests.length = 0;
+  start();
+  await setImmediate();
+  for (const label of ["actor/browser-128", "actor/docs-61"]) {
+    actor.data = label;
+    mutate([{ type: "characterData", target: actor }]);
+    const ticker = new Text("Live worker " + label);
+    mutate([{ type: "childList", target: ticker.parentElement, removedNodes: [], addedNodes: [ticker] }]);
+    viewport([{ target: ticker.parentElement, isIntersecting: true }]);
+    await setImmediate();
+  }
+  assert.deepEqual(requests, ["actor/adk-195"]);
+  assert.equal(notice, undefined);
+  start();
+  await setImmediate();
+  assert.equal(actor.data, "訳actor/docs-61");
+  restore();
+  texts.pop();
+
   // Numbered translations may share a line or wrap across several lines.
   pendingReply = Promise.resolve({ text: "[1] 訳First [2] 訳Next" });
   requests.length = 0;
@@ -193,6 +239,7 @@ test("scroll failure preserves translations through retry and manual restore", a
   requests.length = 0;
   start();
   viewport(pair.map(node => ({ target: node.parentElement, isIntersecting: true })));
+  scroll();
   await setImmediate();
   assert.deepEqual(requests, pair.map(node => node.data.slice(1)));
   restore();
