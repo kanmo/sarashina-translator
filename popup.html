@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>Sarashina ページ翻訳</title>
+<style>
+  * { box-sizing: border-box; }
+  body { width: 264px; margin: 0; padding: 16px; background: #fafbf9; color: #183339; font: 14px/1.5 system-ui; }
+  fieldset { margin: 0 0 14px; padding: 0; border: 0; }
+  legend { margin-bottom: 8px; font-weight: 650; }
+  label { display: flex; align-items: center; gap: 7px; padding: 5px 0; cursor: pointer; }
+  input { margin: 0; accent-color: #234e57; }
+  button { padding: 8px; border: 1px solid #a8babc; border-radius: 5px; background: white; color: inherit; font: inherit; cursor: pointer; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #translate { background: #234e57; color: white; border-color: #234e57; }
+  button:disabled { opacity: .5; cursor: default; }
+  output:not(:empty) { display: block; margin-top: 8px; }
+</style>
+<fieldset>
+  <legend>翻訳方向</legend>
+  <label><input type="radio" name="source" value="en" checked> 英語 → 日本語</label>
+  <label><input type="radio" name="source" value="ja"> 日本語 → 英語</label>
+</fieldset>
+<div class="actions">
+  <button id="translate" disabled>翻訳する</button>
+  <button id="restore" disabled>原文に戻す</button>
+</div>
+<output aria-live="polite"></output>
+<script type="module" src="popup.js"></script>
+</html>

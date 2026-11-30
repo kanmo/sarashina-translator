@@ -1,9 +1,12 @@
-(() => {
+window.__sarashinaStart = (sourceLanguage: SourceLanguage) => {
   const sessionKey = "__sarashinaPageTranslation";
-  if (window[sessionKey]) {
-    window[sessionKey]();
+  const previous = window[sessionKey];
+  if (previous?.source === sourceLanguage) {
+    previous.retry();
     return;
   }
+
+  previous?.restore();
 
   const excluded = [
     "script", "style", "noscript", "template", "pre", "code", "kbd", "samp",
@@ -28,13 +31,26 @@
   let running = true;
   let paused = false;
   const progressDelayMs = 600;
+  const workerRetryDelaysMs = [150, 300, 600, 1200];
+  const missingReceiver = "Receiving end does not exist.";
+  let statsTimer: number | undefined;
   let progressTimer: number | undefined;
   let progressNotice: HTMLDivElement | undefined;
   const msPerSecond = 1000;
   let retryAt = 0;
   let countdown: number | undefined;
   let retryNotice: HTMLDivElement | undefined;
-  let busy = false;
+  const visibleBatchLimit = 240;
+  const shortTextLimit = 80;
+  const maxConcurrent = 4;
+  const labelGroupHeightPx = 80;
+  const inFlightKeys = new Set<string>();
+  const inFlight = new Set<Text>();
+  const paints = new Map<Text, { segment: Segment; text: string }>();
+  let paintFrame: number | undefined;
+  let active = 0;
+  let prefetchActive = false;
+  let prefetchTimer: number | undefined;
   const scrollDelayMs = 150;
   let scrollTimer: number | undefined;
 
@@ -68,7 +84,8 @@
     if (lang && !["en", "ja", "und"].includes(lang)) {
       return false;
     }
-    return /[A-Za-z]/.test(node.data) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(node.data);
+    const japanese = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(node.data);
+    return sourceLanguage === "ja" ? japanese : !japanese && /[A-Za-z]/.test(node.data);
   }
 
   function textTop(node: Text) {
@@ -157,6 +174,11 @@
     if (idleTask !== undefined) {
       cancelIdleCallback(idleTask);
     }
+    if (paintFrame !== undefined) {
+      cancelAnimationFrame(paintFrame);
+    }
+    paints.clear();
+    clearTimeout(prefetchTimer);
     backlog.clear();
     document.removeEventListener("visibilitychange", scheduleAhead);
     clearInterval(countdown);
@@ -180,6 +202,22 @@
     delete window[sessionKey];
   }
 
+  async function updateProgress(label: HTMLElement) {
+    try {
+      const stats = await chrome.runtime.sendMessage({ type: "requestStats" });
+      if (!running || !label.isConnected) {
+        return;
+      }
+      const seconds = Math.ceil((stats.quotaUntil - Date.now()) / msPerSecond);
+      const wait = seconds > 0 ? `・枠回復まで${seconds}秒` : "";
+      label.textContent = `全タブ：通信中 ${stats.active}件・送信待ち ${stats.queued}件${wait}`;
+    } catch (error) {
+      if (running && contextLost(error)) {
+        detach();
+      }
+    }
+  }
+
   function scheduleProgress() {
     if (progressTimer !== undefined) {
       return;
@@ -197,20 +235,55 @@
       host.attachShadow({ mode: "closed" }).append(label);
       document.documentElement.append(host);
       progressNotice = host;
+      void updateProgress(label);
+      statsTimer = setInterval(() => void updateProgress(label), msPerSecond);
     }, progressDelayMs);
   }
 
   function hideProgress() {
+    if (statsTimer !== undefined) {
+      clearInterval(statsTimer);
+      statsTimer = undefined;
+    }
     clearTimeout(progressTimer);
     progressTimer = undefined;
     progressNotice?.remove();
     progressNotice = undefined;
   }
 
-  async function request(source: string) {
-    const result = await chrome.runtime.sendMessage({ type: "translate", text: source });
+  async function reachWorker(message: Extract<PageRequest, { type: "translate" }>) {
+    // Only retry failed delivery. A lost response may follow a completed API call.
+    for (let attempt = 0; running && !paused; attempt++) {
+      try {
+        return await chrome.runtime.sendMessage(message);
+      } catch (error) {
+        if (contextLost(error) || !String(error).includes(missingReceiver)) {
+          throw error;
+        }
+        const delay = workerRetryDelaysMs[attempt];
+        if (delay === undefined) {
+          throw new Error("拡張機能のバックグラウンド処理に接続できません。");
+        }
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  async function request(source: string, priority: TranslationPriority) {
+    const result = await reachWorker({ type: "translate", text: source, source: sourceLanguage, priority });
+    if (!running || (!result && paused)) {
+      return;
+    }
+    if (result && "prefetchAfter" in result) {
+      prefetchTimer = setTimeout(() => {
+        prefetchTimer = undefined;
+        drain();
+        scheduleAhead();
+      }, Math.max(0, result.prefetchAfter - Date.now()));
+      return;
+    }
     if (!result?.text) {
-      retryAt = result && "retryAt" in result ? result.retryAt ?? 0 : 0;
+      retryAt = Math.max(retryAt, result && "retryAt" in result ? result.retryAt ?? 0 : 0);
       throw new Error(result?.error || "訳文を取得できませんでした");
     }
     return result.text;
@@ -235,7 +308,7 @@
     node.data = translation;
   }
 
-  function takeBatch(queue: Set<Text>) {
+  function takeBatch(queue: Set<Text>, priority: TranslationPriority) {
     const segments: Segment[] = [];
     const lines = new Map<string, string>();
     let size = 0;
@@ -243,11 +316,21 @@
     const candidates: { node: Text; top: number }[] = [];
     let candidateChars = 0;
     for (const node of queue) {
+      if (inFlight.has(node) || inFlightKeys.has(node.data.trim())) {
+        continue;
+      }
       const top = textTop(node);
       if (!node.isConnected || originals.has(node) || !eligible(node) || !Number.isFinite(top) ||
           (queue === pending && top >= innerHeight * (1 + lookaheadScreens)) ||
           (queue === backlog && top < innerHeight && !visible.has(node.parentElement!))) {
         queue.delete(node);
+        continue;
+      }
+      const onScreen = top < innerHeight;
+      if (onScreen && !visible.has(node.parentElement!)) {
+        continue;
+      }
+      if ((priority === "visible") !== onScreen) {
         continue;
       }
       candidates.push({ node, top });
@@ -260,10 +343,11 @@
       }
     }
 
+    const charLimit = priority === "visible" ? visibleBatchLimit : batchCharLimit;
     candidates.sort((a, b) => a.top - b.top);
+    let firstTop: number | undefined;
     for (const { node, top } of candidates) {
-      // Deliver visible text before starting a speculative batch.
-      if (segments.length && candidates[0].top < innerHeight && top >= innerHeight) {
+      if (priority === "visible" && firstTop !== undefined && top - firstTop > labelGroupHeightPx) {
         break;
       }
       const source = node.data;
@@ -279,38 +363,45 @@
         continue;
       }
 
+      const paragraph = node.parentElement?.matches("p,h1,h2,h3,h4,h5,h6");
+      const standalone = priority === "visible" && (paragraph || key.length > shortTextLimit);
+      if (standalone && segments.length) {
+        break;
+      }
       if (!lines.has(key)) {
         const line = `[${lines.size + 1}] ${key.replace(/[\r\n]+/g, " ")}`;
         const length = Array.from(line).length + (lines.size ? 1 : 0);
-        if (lines.size && (!batchEnabled || size + length > batchCharLimit)) {
+        if (lines.size && (!batchEnabled || size + length > charLimit)) {
           break;
         }
         lines.set(key, line);
         size += length;
       }
       pending.delete(node);
+      firstTop ??= top;
       segments.push(segment);
+      if (standalone) {
+        break;
+      }
     }
     return { segments, lines };
   }
 
-  async function translateBatch(queue: Set<Text>) {
-    const { segments, lines } = takeBatch(queue);
-    if (!segments.length) {
-      return;
-    }
-
-    if (textTop(segments[0].node) < innerHeight) {
-      scheduleProgress();
-    } else {
-      hideProgress();
-    }
+  async function translateBatch(queue: Set<Text>, batch: ReturnType<typeof takeBatch>, priority: TranslationPriority) {
+    const { segments, lines } = batch;
     const keys = Array.from(lines.keys());
     let values: string[];
     if (keys.length === 1) {
-      values = [await request(keys[0])];
+      const result = await request(keys[0], priority);
+      if (result === undefined) {
+        return;
+      }
+      values = [result];
     } else {
-      const result = await request(Array.from(lines.values()).join("\n"));
+      const result = await request(Array.from(lines.values()).join("\n"), priority);
+      if (result === undefined) {
+        return;
+      }
       const rows = result.trim().split(/\r?\n/).filter(row => row.trim());
       const matches = rows.map(row => /^\s*\[(\d+)\]\s*(.+?)\s*$/.exec(row));
 
@@ -326,6 +417,9 @@
       values = matches.map(match => match![2]);
     }
 
+    if (!running) {
+      return;
+    }
     const translations = new Map<string, string>();
     keys.forEach((key, i) => {
       translations.set(key, values[i]);
@@ -337,7 +431,18 @@
         backlog.delete(segment.node);
         prepared.set(segment.node, { key: segment.key, text });
       }
-      apply(segment, text);
+      if (visible.has(segment.node.parentElement!)) {
+        paints.set(segment.node, { segment, text });
+      }
+    }
+    if (paintFrame === undefined && paints.size) {
+      paintFrame = requestAnimationFrame(() => {
+        paintFrame = undefined;
+        for (const { segment, text } of paints.values()) {
+          apply(segment, text);
+        }
+        paints.clear();
+      });
     }
   }
 
@@ -360,28 +465,30 @@
     button.textContent = "再試行";
     button.style.cssText = "margin: 4px; padding: 4px 12px; cursor: pointer";
     button.onclick = resume;
-    if (retryAt > Date.now()) {
-      function updateCountdown() {
-        const remaining = Math.ceil((retryAt - Date.now()) / msPerSecond);
-        button.disabled = remaining > 0;
-        button.textContent = remaining > 0 ? `再試行まであと${remaining}秒` : "再試行";
-        if (!button.disabled) {
-          clearInterval(countdown);
-        }
-      }
-
-      countdown = setInterval(updateCountdown, msPerSecond);
-      updateCountdown();
-    }
     panel.append(reason, button);
     shadow.append(panel);
     document.documentElement.append(host);
     retryNotice = host;
+
+    if (retryAt) {
+      function updateCountdown() {
+        const remaining = Math.ceil((retryAt - Date.now()) / msPerSecond);
+        if (remaining <= 0) {
+          queueMicrotask(resume);
+          return;
+        }
+        button.textContent = `自動再開まであと${remaining}秒`;
+      }
+
+      button.disabled = true;
+      countdown = setInterval(updateCountdown, msPerSecond);
+      updateCountdown();
+    }
   }
 
   function scheduleAhead() {
     if (idleTask !== undefined || !running || paused || document.hidden ||
-        scrollTimer !== undefined || !backlog.size || busy) {
+        scrollTimer !== undefined || !backlog.size || active >= maxConcurrent || prefetchActive || prefetchTimer !== undefined) {
       return;
     }
     idleTask = requestIdleCallback(() => {
@@ -392,34 +499,73 @@
     });
   }
 
-  async function drain(queue = pending) {
-    if (busy || !running || paused || scrollTimer !== undefined) {
+  function drain(queue = pending) {
+    if (!running || paused || scrollTimer !== undefined) {
       return;
     }
-    busy = true;
-
-    try {
-      if (queue === backlog && !pending.size) {
-        await translateBatch(backlog);
-      }
-      while (running && pending.size && scrollTimer === undefined) {
-        await translateBatch(pending);
-      }
-    } catch (error) {
-      if (running) {
-        if (contextLost(error)) {
-          detach();
+    while (active < maxConcurrent) {
+      let priority: TranslationPriority = "visible";
+      let batch = takeBatch(pending, priority);
+      if (!batch.segments.length) {
+        if (prefetchActive || prefetchTimer !== undefined || document.hidden) {
           return;
         }
-        const message = error instanceof Error ? error.message : String(error);
-        // Pause requests while keeping the current translations on screen.
-        paused = true;
-        showRetryNotice(message);
-        status("!", retryAt ? "利用制限で一時停止しました。ページ右下で再試行できます" : message + "。クリックして再試行");
+        priority = "prefetch";
+        batch = takeBatch(queue, priority);
       }
+      if (!batch.segments.length) {
+        if (queue === pending) {
+          scheduleAhead();
+        }
+        return;
+      }
+      if (priority === "prefetch") {
+        prefetchActive = true;
+      } else {
+        scheduleProgress();
+      }
+      active++;
+      for (const { node, key } of batch.segments) {
+        inFlightKeys.add(key);
+        inFlight.add(node);
+      }
+      void runBatch(queue, batch, priority);
+    }
+  }
+
+  async function runBatch(queue: Set<Text>, batch: ReturnType<typeof takeBatch>, priority: TranslationPriority) {
+    try {
+      await translateBatch(queue, batch, priority);
+    } catch (error) {
+      if (!running) {
+        return;
+      }
+      if (contextLost(error)) {
+        detach();
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      paused = true;
+      clearInterval(countdown);
+      retryNotice?.remove();
+      showRetryNotice(message);
+      status("!", retryAt ? "利用制限の解除後に自動再開します" : message + "。ページ右下で再試行");
     } finally {
-      hideProgress();
-      busy = false;
+      active--;
+      if (priority === "prefetch") {
+        prefetchActive = false;
+      }
+      for (const { node, key } of batch.segments) {
+        inFlightKeys.delete(key);
+        inFlight.delete(node);
+        if (running && prefetchTimer !== undefined && node.isConnected && visible.has(node.parentElement!)) {
+          inspect(node);
+        }
+      }
+      if (!active || (active === 1 && prefetchActive)) {
+        hideProgress();
+      }
+      drain();
       scheduleAhead();
     }
   }
@@ -532,7 +678,7 @@
   });
 
   function resume() {
-    if (Date.now() < retryAt) {
+    if (!running || Date.now() < retryAt) {
       return;
     }
     retryAt = 0;
@@ -543,17 +689,21 @@
     pending.clear();
     visible.forEach(queueChildren);
     nearby.forEach(queueChildren);
-    status("訳", "翻訳中。クリックして原文を表示");
+    status("訳", "翻訳中。翻訳操作を開く");
     drain();
   }
 
-  window[sessionKey] = () => {
-    if (paused) {
-      resume();
-      return;
+  window[sessionKey] = {
+    source: sourceLanguage,
+    retry() {
+      if (paused) {
+        resume();
+      }
+    },
+    restore() {
+      detach();
+      status("", "Sarashina ページ翻訳");
     }
-    detach();
-    status("", "このページを日本語に翻訳");
   };
   changes.observe(document.documentElement, {
     subtree: true, childList: true, characterData: true, attributes: true,
@@ -564,4 +714,4 @@
   document.addEventListener("scroll", refresh, true);
   scan(document.body || document.documentElement, inspect);
   resume();
-})();
+};
