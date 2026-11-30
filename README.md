@@ -1,5 +1,15 @@
 # Sarashina ページ翻訳
 
+Sarashina API を使って、閲覧中のページを英語から日本語へ、または日本語から英語へ翻訳する Chrome 拡張です。訳文はページ内に表示され、「原文に戻す」で元の文章に戻せます。利用には Sarashina API キーが必要です。
+
+[Chrome ウェブストアからインストール](https://chromewebstore.google.com/detail/sarashina-%E3%83%9A%E3%83%BC%E3%82%B8%E7%BF%BB%E8%A8%B3/kpicaaaldinbladckfieddlefpappelp)
+
+| 翻訳前 | 翻訳後 |
+| --- | --- |
+| ![翻訳前の記事](store/before.jpg) | ![同じ記事の翻訳結果](store/after.jpg) |
+
+## ローカルで試す
+
 TypeScript のソースは `src/`、Chrome API の型定義は `types/` にあります。
 
 1. プロジェクトのルートで `npm ci` を実行し、`npm run build` でビルドします。

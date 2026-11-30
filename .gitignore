@@ -6,5 +6,7 @@ node_modules/
 .DS_Store
 
 # Chrome Web Store uploads
-/store/
+/store/*
+!/store/before.jpg
+!/store/after.jpg
 /sarashina-translator-*.zip
