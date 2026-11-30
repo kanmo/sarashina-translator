@@ -1,4 +1,4 @@
-import { RateLimitError, translate } from "./api.js";
+import { RateLimitError, requestStats, translate } from "./api.js";
 
 import { readKey } from "./keys.js";
 
@@ -12,29 +12,13 @@ async function showStatus(tabId: number, text: string, title: string) {
   ]);
 }
 
-chrome.action.onClicked.addListener(async ({ id: tabId }) => {
-  if (tabId === undefined) {
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.tab?.id == null || sender.frameId !== 0) {
     return;
   }
 
-  try {
-    const { key: apiKey } = await readKey();
-    if (!apiKey) {
-      await chrome.runtime.openOptionsPage();
-      return;
-    }
-
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ["page.js"]
-    });
-  } catch {
-    await showStatus(tabId, "!", "このページでは翻訳を開始できません");
-  }
-});
-
-chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (sender.tab?.id == null || sender.frameId !== 0) {
+  if (message.type === "requestStats") {
+    reply(requestStats());
     return;
   }
 
@@ -47,15 +31,15 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return;
   }
 
-  async function run(text: string) {
+  async function run(text: string, source: SourceLanguage) {
     const { key: apiKey } = await readKey();
     if (!apiKey) {
       throw new Error("拡張設定で API キーを入力してください");
     }
-    return translate(text, apiKey);
+    return translate(text, apiKey, source);
   }
 
-  run(message.text).then(text => reply({ text }), error => reply({
+  run(message.text, message.source === "ja" ? "ja" : "en").then(text => reply({ text }), error => reply({
     error: error.message,
     retryAt: error instanceof RateLimitError ? error.retryAt : undefined
   }));

@@ -1,14 +1,20 @@
 // Only the Chrome APIs used by this extension.
+type SourceLanguage = "en" | "ja";
+
+type RequestStats = { active: number; queued: number; quotaUntil: number };
+
 type PageRequest =
+  | { type: "requestStats" }
   | { type: "status"; badge: string; title: string }
-  | { type: "translate"; text: string };
+  | { type: "translate"; text: string; source: SourceLanguage };
 
 type TranslationReply =
   | { text: string; error?: never }
   | { error: string; retryAt?: number; text?: never };
 
 interface Window {
-  __sarashinaPageTranslation?: () => void;
+  __sarashinaStart?: (source: SourceLanguage) => void;
+  __sarashinaPageTranslation?: { source: SourceLanguage; retry(): void; restore(): void };
 }
 
 declare namespace chrome {
@@ -42,7 +48,14 @@ declare namespace chrome {
     }
   }
 
+  namespace tabs {
+    function query(options: { active: true; currentWindow: true }): Promise<Tab[]>;
+  }
+
   namespace scripting {
+    function executeScript<T extends unknown[], R>(options: {
+      target: { tabId: number }; func: (...args: T) => R; args?: T
+    }): Promise<{ result: R }[]>;
     function executeScript(options: { target: { tabId: number }; files: string[] }): Promise<unknown>;
   }
 
@@ -52,6 +65,7 @@ declare namespace chrome {
     }
     const id: string | undefined;
     function openOptionsPage(): Promise<void>;
+    function sendMessage(message: Extract<PageRequest, { type: "requestStats" }>): Promise<RequestStats>;
     function sendMessage(message: Extract<PageRequest, { type: "status" }>): Promise<unknown>;
     function sendMessage(message: Extract<PageRequest, { type: "translate" }>): Promise<TranslationReply>;
 
@@ -59,7 +73,7 @@ declare namespace chrome {
       function addListener(listener: (
         message: PageRequest,
         sender: { tab?: Tab; frameId?: number },
-        reply: (response?: TranslationReply) => void
+        reply: (response?: TranslationReply | RequestStats) => void
       ) => true | void): void;
     }
   }

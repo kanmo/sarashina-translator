@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Sarashina ページ翻訳",
-  "description": "表示中の英文をスクロールに合わせて日本語に翻訳します。",
-  "version": "0.1.0",
+  "description": "Webページをスクロールに合わせて英語から日本語、日本語から英語に翻訳します。",
+  "version": "0.2.0",
   "permissions": [
     "activeTab",
     "scripting",
@@ -16,7 +16,8 @@
     "type": "module"
   },
   "action": {
-    "default_title": "このページを日本語に翻訳",
+    "default_title": "Sarashina ページ翻訳",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/16.png",
       "32": "icons/32.png",

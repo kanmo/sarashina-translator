@@ -1,6 +1,6 @@
 import { copyFile, cp } from "node:fs/promises";
 
-for (const file of ["manifest.json", "options.html"]) {
+for (const file of ["manifest.json", "options.html", "popup.html"]) {
   await copyFile(file, `dist/${file}`);
 }
 

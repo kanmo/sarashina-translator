@@ -1,5 +1,5 @@
 const endpoint = "https://api.sarashina.ai/v1/translate";
-const requestCharLimit = 1000;
+const requestCharLimit = 2000;
 const timeoutMs = 25000;
 const requestsPerMinute = 30;
 const windowSeconds = 60;
@@ -7,7 +7,22 @@ const windowSeconds = 60;
 const quotaCheckMs = 20000;
 const rateLimitStatus = 429;
 const msPerSecond = 1000;
-let requestQueue = Promise.resolve();
+const maxConcurrent = 4;
+type Job = {
+  run(): Promise<void>;
+  reject(error: unknown): void;
+};
+const waiting: Job[] = [];
+let active = 0;
+let pumping = false;
+let wake: ReturnType<typeof setTimeout> | undefined;
+let cooldown = 0;
+let quotaUntil = 0;
+let persistCooldown = Promise.resolve();
+
+export function requestStats(): RequestStats {
+  return { active, queued: waiting.length, quotaUntil };
+}
 
 export class RateLimitError extends Error {
   constructor(readonly retryAt: number) {
@@ -37,36 +52,60 @@ function* chunks(text: string) {
   }
 }
 
-// All tabs and chunks share the worker queue. A failed request releases its turn.
-function request(text: string, key: string) {
-  const result = requestQueue.then(() => send(text, key));
-  requestQueue = result.then(() => {}, () => {});
-  return result;
+function request(text: string, key: string, source: SourceLanguage) {
+  return new Promise<string>((resolve, reject) => {
+    waiting.push({ reject, async run() { resolve(await send(text, key, source)); } });
+    void pump();
+  });
 }
 
-async function reserveRequest() {
-  const windowMs = windowSeconds * msPerSecond;
-  // The server window boundary is unknown. Count the preceding minute across tabs.
-  while (true) {
-    const { requestStarts = [], retryAt = 0 } = await chrome.storage.session.get(["requestStarts", "retryAt"]);
-    const now = Date.now();
-    if (now < retryAt) {
-      throw new RateLimitError(retryAt);
-    }
+// Only admission touches the rolling counter. HTTP responses complete independently.
+async function pump() {
+  if (pumping) {
+    return;
+  }
+  pumping = true;
+  clearTimeout(wake);
+  quotaUntil = 0;
+  try {
+    while (waiting.length && active < maxConcurrent) {
+      const { requestStarts = [], retryAt = 0 } = await chrome.storage.session.get(["requestStarts", "retryAt"]);
+      const now = Date.now();
+      const resumeAt = Math.max(retryAt, cooldown);
+      if (now < resumeAt) {
+        throw new RateLimitError(resumeAt);
+      }
 
-    const recent = requestStarts.filter(start => start > now - windowMs);
-    if (recent.length < requestsPerMinute) {
+      const minute = windowSeconds * msPerSecond;
+      const recent = requestStarts.filter(start => start > now - minute);
+      if (recent.length >= requestsPerMinute) {
+        const availableAt = recent[recent.length - requestsPerMinute] + minute;
+        quotaUntil = availableAt;
+        wake = setTimeout(() => void pump(), Math.min(availableAt - now, quotaCheckMs));
+        break;
+      }
+
       await chrome.storage.session.set({ requestStarts: [...recent, now] });
-      return;
+      if (Date.now() < cooldown) {
+        throw new RateLimitError(cooldown);
+      }
+      const job = waiting.shift()!;
+      active++;
+      void job.run().catch(job.reject).finally(() => {
+        active--;
+        void pump();
+      });
     }
-
-    const waitMs = Math.min(recent[0] + windowMs - now, quotaCheckMs);
-    await new Promise(resolve => setTimeout(resolve, waitMs));
+  } catch (error) {
+    for (const job of waiting.splice(0)) {
+      job.reject(error);
+    }
+  } finally {
+    pumping = false;
   }
 }
 
-async function send(text: string, key: string) {
-  await reserveRequest();
+async function send(text: string, key: string, source: SourceLanguage) {
   const response = await fetch(endpoint, {
     method: "POST",
     headers: {
@@ -74,7 +113,7 @@ async function send(text: string, key: string) {
       "Content-Type": "application/json",
       "sarashina-dangerous-direct-browser-access": "true"
     },
-    body: JSON.stringify({ text, source_lang: "en", target_lang: "ja" }),
+    body: JSON.stringify({ text, source_lang: source, target_lang: source === "en" ? "ja" : "en" }),
     signal: AbortSignal.timeout(timeoutMs)
   });
 
@@ -82,8 +121,10 @@ async function send(text: string, key: string) {
     const header = response.headers.get("Retry-After");
     const seconds = header && /^\d+$/.test(header) ? Number(header) : windowSeconds;
     const retryAt = Date.now() + seconds * msPerSecond;
-    await chrome.storage.session.set({ retryAt, requestStarts: [] });
-    throw new RateLimitError(retryAt);
+    cooldown = Math.max(cooldown, retryAt);
+    persistCooldown = persistCooldown.catch(() => {}).then(() => chrome.storage.session.set({ retryAt: cooldown }));
+    await persistCooldown;
+    throw new RateLimitError(cooldown);
   }
 
   if (!response.ok) {
@@ -97,9 +138,10 @@ async function send(text: string, key: string) {
   return result.trim();
 }
 
-export async function translate(text: string, key: string) {
-  const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
-  const results = [];
+export async function translate(text: string, key: string, source: SourceLanguage = "en") {
+  const sentences = new Intl.Segmenter(source, { granularity: "sentence" });
+  const results: string[] = [];
+  const group: Promise<string>[] = [];
   let batch = "";
   let size = 0;
 
@@ -109,7 +151,10 @@ export async function translate(text: string, key: string) {
       const length = Array.from(part).length;
       if (size + length > requestCharLimit) {
         if (batch.trim()) {
-          results.push(await request(batch, key));
+          group.push(request(batch, key, source));
+        }
+        if (group.length === maxConcurrent) {
+          results.push(...await Promise.all(group.splice(0)));
         }
         batch = "";
         size = 0;
@@ -121,7 +166,8 @@ export async function translate(text: string, key: string) {
   }
 
   if (batch.trim()) {
-    results.push(await request(batch, key));
+    group.push(request(batch, key, source));
   }
+  results.push(...await Promise.all(group));
   return results.join("");
 }
