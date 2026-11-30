@@ -1,4 +1,4 @@
-import { PrefetchDelay, RateLimitError, requestStats, translate } from "./api.js";
+import { RateLimitError, requestStats, translate } from "./api.js";
 
 import { readKey } from "./keys.js";
 
@@ -31,15 +31,15 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return;
   }
 
-  async function run(text: string, source: SourceLanguage, priority: TranslationPriority) {
+  async function run(text: string, source: SourceLanguage) {
     const { key: apiKey } = await readKey();
     if (!apiKey) {
       throw new Error("拡張設定で API キーを入力してください");
     }
-    return translate(text, apiKey, source, priority);
+    return translate(text, apiKey, source);
   }
 
-  run(message.text, message.source === "ja" ? "ja" : "en", message.priority === "prefetch" ? "prefetch" : "visible").then(text => reply({ text }), error => reply(error instanceof PrefetchDelay ? { prefetchAfter: error.prefetchAfter } : {
+  run(message.text, message.source === "ja" ? "ja" : "en").then(text => reply({ text }), error => reply({
     error: error.message,
     retryAt: error instanceof RateLimitError ? error.retryAt : undefined
   }));

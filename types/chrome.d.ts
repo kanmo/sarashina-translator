@@ -1,17 +1,14 @@
 // Only the Chrome APIs used by this extension.
 type SourceLanguage = "en" | "ja";
 
-type TranslationPriority = "visible" | "prefetch";
-
 type RequestStats = { active: number; queued: number; quotaUntil: number };
 
 type PageRequest =
   | { type: "requestStats" }
   | { type: "status"; badge: string; title: string }
-  | { type: "translate"; text: string; source: SourceLanguage; priority: TranslationPriority };
+  | { type: "translate"; text: string; source: SourceLanguage };
 
 type TranslationReply =
-  | { prefetchAfter: number; text?: never; error?: never }
   | { text: string; error?: never }
   | { error: string; retryAt?: number; text?: never };
 

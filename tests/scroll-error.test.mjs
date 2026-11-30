@@ -7,8 +7,28 @@ import { runInNewContext } from "node:vm";
 const script = await readFile(new URL("../dist/page.js", import.meta.url), "utf8");
 
 test("scroll failure preserves translations through retry and manual restore", async t => {
+  let nextOrder = 0;
   class Text {
+    compareDocumentPosition(other) { return this.order < other.order ? 4 : 2; }
+    get nextSibling() {
+      const siblings = this.parentElement.childNodes;
+      return siblings[siblings.indexOf(this) + 1];
+    }
+    splitText(offset) {
+      const tail = new Text(this.data.slice(offset));
+      tail.parentElement = this.parentElement;
+      this.data = this.data.slice(0, offset);
+      const siblings = this.parentElement.childNodes;
+      siblings.splice(siblings.indexOf(this) + 1, 0, tail);
+      return tail;
+    }
+    remove() {
+      const siblings = this.parentElement.childNodes;
+      siblings.splice(siblings.indexOf(this), 1);
+      this.isConnected = false;
+    }
     constructor(data) {
+      this.order = nextOrder++;
       this.data = data;
       this.isConnected = true;
       this.parentElement = {
@@ -19,10 +39,8 @@ test("scroll failure preserves translations through retry and manual restore", a
 
   const first = new Text("First");
   const next = new Text("Next");
-  const texts = [first, next];
-  let idle;
+  const texts = [];
   let viewport;
-  let ahead;
   let scroll;
   let fail = true;
   let now = 100000;
@@ -52,7 +70,7 @@ test("scroll failure preserves translations through retry and manual restore", a
   }
 
   const context = {
-    Text, window: { addEventListener() {}, removeEventListener() {} }, NodeFilter: { SHOW_TEXT: 4 }, innerWidth: 100, innerHeight: 100,
+    Text, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, window: { addEventListener() {}, removeEventListener() {} }, NodeFilter: { SHOW_TEXT: 4 }, innerWidth: 100, innerHeight: 100,
     document: {
       createElement,
       documentElement: { append(element) { notice = element; } },
@@ -73,13 +91,8 @@ test("scroll failure preserves translations through retry and manual restore", a
     setTimeout(callback) { showProgress = callback; return 1; },
     clearTimeout() { showProgress = undefined; },
     requestAnimationFrame(callback) { queueMicrotask(callback); return 1; }, cancelAnimationFrame() {},
-    requestIdleCallback(callback) { idle = callback; return 1; },
-    cancelIdleCallback() { idle = undefined; },
     IntersectionObserver: class {
-      constructor(callback, options) {
-        if (options?.rootMargin) { ahead = callback; }
-        else { viewport = callback; }
-      }
+      constructor(callback) { viewport = callback; }
       observe() {}
       disconnect() {}
     },
@@ -146,19 +159,34 @@ test("scroll failure preserves translations through retry and manual restore", a
   assert.equal(next.data, "訳Next");
   assert.deepEqual(requests, ["First", "Next", "Next", "Next"]);
   restore();
-  assert.deepEqual(texts.map(node => node.data), ["First", "Next"]);
+  assert.deepEqual([first, next].map(node => node.data), ["First", "Next"]);
 
   // Both nodes become visible in the same observer callback.
   async function enterBoth() {
     start();
-    viewport(texts.map(node => ({ target: node.parentElement, isIntersecting: true })));
+    viewport([first, next].map(node => ({ target: node.parentElement, isIntersecting: true })));
     await setImmediate();
-    assert.deepEqual(texts.map(node => node.data), ["訳First", "訳Next"]);
+    assert.deepEqual([first, next].map(node => node.data), ["訳First", "訳Next"]);
     restore();
   }
   requests.length = 0;
   await enterBoth();
   assert.deepEqual(requests, ["[1] First\n[2] Next"]);
+
+  // Store the translated DOM even when the browser has suspended animation frames.
+  const nextFrame = context.requestAnimationFrame;
+  context.requestAnimationFrame = () => 1;
+  requests.length = 0;
+  await enterBoth();
+  assert.equal(requests.length, 1);
+  context.requestAnimationFrame = nextFrame;
+
+  // Numbered translations may share a line or wrap across several lines.
+  pendingReply = Promise.resolve({ text: "[1] 訳First [2] 訳Next" });
+  requests.length = 0;
+  await enterBoth();
+  assert.equal(requests.length, 1);
+  pendingReply = undefined;
 
   // Each entry fits alone; numbered labels and the newline push the pair over budget.
   const pair = [new Text("A".repeat(496)), new Text("B".repeat(496))];
@@ -178,21 +206,20 @@ test("scroll failure preserves translations through retry and manual restore", a
   pendingReply = new Promise(resolve => { finish = resolve; });
   start();
   await enter(first);
-  assert.equal(notice, undefined);
-  assert.equal(typeof showProgress, "function");
-  showProgress();
+  assert.ok(notice);
+  assert.match(progressLabel.textContent, /翻訳を取得中/);
   await setImmediate();
-  assert.match(progressLabel.textContent, /通信中 0件・送信待ち 1件・枠回復まで12秒/);
+  assert.match(progressLabel.textContent, /通信中 0件・送信待ち 1件・次の送信まで12秒/);
   assert.ok(notice, "slow requests show a progress indicator");
   finish({ text: "訳First" });
   await setImmediate();
   assert.equal(notice, undefined);
   restore();
 
-  // A later paragraph paints first; restoring cancels the outstanding result.
+  // A ready translation must paint while an earlier visible request waits for quota.
   const slow = new Text("First paragraph");
   const fast = new Text("Second paragraph");
-  slow.parentElement.matches = fast.parentElement.matches = () => true;
+  fast.top = 40;
   pendingReply = new Promise(resolve => { finish = resolve; });
   requests.length = 0;
   start();
@@ -202,109 +229,74 @@ test("scroll failure preserves translations through retry and manual restore", a
   assert.deepEqual(requests, ["First paragraph", "Second paragraph"]);
   assert.equal(slow.data, "First paragraph");
   assert.equal(fast.data, "訳Second paragraph");
+  viewport([{ target: slow.parentElement, isIntersecting: false }]);
+  await setImmediate();
+  assert.equal(fast.data, "訳Second paragraph");
   restore();
   finish({ text: "遅れて届いた訳" });
   await setImmediate();
   assert.equal(slow.data, "First paragraph");
   assert.equal(fast.data, "Second paragraph");
 
-  // Intermediate viewports must not use up requests during continuous scrolling.
-  pendingReply = undefined;
+  // All four requests start before visibility notifications, even above or far below the viewport.
   keepLabels = true;
   requests.length = 0;
+  const pages = Array.from({ length: 5 }, (_, i) => {
+    const node = new Text(String.fromCharCode(65 + i).repeat(i === 0 ? 1000 : 2000));
+    node.top = (i - 1) * 2000;
+    return node;
+  });
+  texts.push(...pages);
+  const releases = [];
+  const send = context.chrome.runtime.sendMessage;
+  context.chrome.runtime.sendMessage = message => {
+    if (message.type !== "translate") {
+      return send(message);
+    }
+    requests.push(message.text);
+    return new Promise(resolve => releases.push(() => resolve({ text: "訳" + message.text })));
+  };
+  start();
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests, pages.slice(0, 4).map(node => node.data));
+  assert.ok(notice);
+  releases[2]();
+  await setImmediate();
+  assert.equal(requests.length, 5);
+  assert.equal(pages[2].data, "訳" + "C".repeat(2000));
+  for (const release of releases) { release(); }
+  await setImmediate();
+  assert.equal(notice, undefined);
+  assert.equal(pages[2].data, "訳" + "C".repeat(2000));
+  pages[2].top = 0;
+  scroll();
+  await enter(pages[2]);
+  assert.equal(pages[2].data, "訳" + "C".repeat(2000));
+  assert.equal(requests.length, 5);
+  restore();
+  texts.length = 0;
+  pendingReply = undefined;
+  // One long original can paint its second response while its first is outstanding.
+  const original = "A".repeat(1000) + "B".repeat(2000);
+  const long = new Text(original);
+  texts.push(long);
+  releases.length = 0;
+  start();
+  assert.equal(releases.length, 2);
+  releases[1]();
+  await setImmediate();
+  assert.equal(long.data, "A".repeat(1000));
+  assert.equal(long.nextSibling.data, "訳" + "B".repeat(2000));
+  restore();
+  releases[0]();
+  await setImmediate();
+  assert.equal(long.data, original);
+  assert.deepEqual(long.parentElement.childNodes, [long]);
+  texts.length = 0;
+  context.chrome.runtime.sendMessage = send;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   context.setTimeout = setTimeout;
   context.clearTimeout = clearTimeout;
-  start();
-  scroll();
-  await enter(first);
-  t.mock.timers.tick(100);
-  scroll();
-  await enter(next);
-  viewport([{ target: first.parentElement, isIntersecting: false }]);
-  t.mock.timers.tick(149);
-  assert.deepEqual(requests, []);
-  t.mock.timers.tick(1);
-  await setImmediate();
-  assert.deepEqual(requests, ["Next"]);
-  restore();
-
-  // Visible text wins over prefetch, and cached text renders during scrolling.
-  requests.length = 0;
-  start();
-  scroll();
-  next.top = 200;
-  ahead([{ target: next.parentElement, isIntersecting: true }]);
-  await enter(first);
-  t.mock.timers.tick(150);
-  await setImmediate();
-  assert.deepEqual(requests, ["First", "Next"]);
-  assert.equal(next.data, "Next");
-  scroll();
-  next.top = 0;
-  await enter(next);
-  assert.equal(next.data, "訳Next");
-  assert.deepEqual(requests, ["First", "Next"]);
-  restore();
-
-  // A queued prefetch becomes visible before speculative quota returns.
-  requests.length = 0;
-  next.top = 180;
-  start();
-  pendingReply = Promise.resolve({ prefetchAfter: now + 60000 });
-  ahead([{ target: next.parentElement, isIntersecting: true }]);
-  await setImmediate();
-  assert.deepEqual(requests, ["Next"]);
-  assert.equal(notice, undefined);
-  pendingReply = undefined;
-  next.top = 0;
-  await enter(next);
-  assert.equal(next.data, "訳Next");
-  assert.deepEqual(requests, ["Next", "Next"]);
-  restore();
-
-  // A jump can overlap one already-started lookahead.
-  requests.length = 0;
-  pendingReply = new Promise(resolve => { finish = resolve; });
-  start();
-  await enter(first);
-  next.top = 180;
-  ahead([{ target: next.parentElement, isIntersecting: true }]);
-  scroll();
-  next.top = -2000;
-  ahead([{ target: next.parentElement, isIntersecting: false }]);
-  const destination = new Text("Destination");
-  await enter(destination);
-  finish({ text: "訳First" });
-  await setImmediate();
-  pendingReply = undefined;
-  t.mock.timers.tick(150);
-  await setImmediate();
-  assert.deepEqual(requests, ["First", "Next", "Destination"]);
-  assert.equal(destination.data, "訳Destination");
-  restore();
-  next.top = 0;
-
-  // Continue down the loaded document without needing another scroll event.
-  const distant = new Text("Further down");
-  distant.top = 1200;
-  texts.push(distant);
-  requests.length = 0;
-  start();
-  await enter(first);
-  assert.equal(typeof idle, "function");
-  idle();
-  await setImmediate();
-  assert.ok(requests.includes("Further down"));
-  assert.equal(distant.data, "Further down");
-  requests.length = 0;
-  scroll();
-  distant.top = 0;
-  await enter(distant);
-  assert.equal(distant.data, "訳Further down");
-  assert.deepEqual(requests, []);
-  restore();
-  texts.pop();
 
   // Reverse direction restores original nodes before selecting Japanese text.
   const japanese = new Text("日本語の記事");
@@ -332,7 +324,7 @@ test("scroll failure preserves translations through retry and manual restore", a
   };
   start();
   await enter(first);
-  assert.equal(notice, undefined);
+  assert.match(progressLabel.textContent, /翻訳を取得中/);
   t.mock.timers.tick(5000);
   await setImmediate();
   assert.equal(first.data, "訳First");

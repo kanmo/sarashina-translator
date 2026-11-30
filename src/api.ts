@@ -1,5 +1,5 @@
 const endpoint = "https://api.sarashina.ai/v1/translate";
-const requestCharLimit = 1000;
+const requestCharLimit = 2000;
 const timeoutMs = 25000;
 const requestsPerMinute = 30;
 const windowSeconds = 60;
@@ -8,16 +8,12 @@ const quotaCheckMs = 20000;
 const rateLimitStatus = 429;
 const msPerSecond = 1000;
 const maxConcurrent = 4;
-const visibleReserve = 2;
 type Job = {
-  completedChunks: number;
-  priority: TranslationPriority;
   run(): Promise<void>;
   reject(error: unknown): void;
 };
 const waiting: Job[] = [];
 let active = 0;
-let prefetchActive = false;
 let pumping = false;
 let wake: ReturnType<typeof setTimeout> | undefined;
 let cooldown = 0;
@@ -26,10 +22,6 @@ let persistCooldown = Promise.resolve();
 
 export function requestStats(): RequestStats {
   return { active, queued: waiting.length, quotaUntil };
-}
-
-export class PrefetchDelay extends Error {
-  constructor(readonly prefetchAfter: number) { super("Prefetch deferred"); }
 }
 
 export class RateLimitError extends Error {
@@ -60,9 +52,9 @@ function* chunks(text: string) {
   }
 }
 
-function request(text: string, key: string, source: SourceLanguage, priority: TranslationPriority, completedChunks: number) {
+function request(text: string, key: string, source: SourceLanguage) {
   return new Promise<string>((resolve, reject) => {
-    waiting.push({ completedChunks, priority, reject, async run() { resolve(await send(text, key, source)); } });
+    waiting.push({ reject, async run() { resolve(await send(text, key, source)); } });
     void pump();
   });
 }
@@ -84,20 +76,10 @@ async function pump() {
         throw new RateLimitError(resumeAt);
       }
 
-      const visible = waiting.findIndex(job => job.priority === "visible");
-      if (visible < 0 && prefetchActive) {
-        break;
-      }
       const minute = windowSeconds * msPerSecond;
       const recent = requestStarts.filter(start => start > now - minute);
-      const limit = visible < 0 ? requestsPerMinute - visibleReserve : requestsPerMinute;
-      if (recent.length >= limit) {
-        const availableAt = recent[recent.length - limit] + minute;
-        // Release unstarted text so scrolling can claim it with visible quota.
-        if (visible < 0 && waiting[0].completedChunks === 0) {
-          waiting.shift()!.reject(new PrefetchDelay(availableAt));
-          continue;
-        }
+      if (recent.length >= requestsPerMinute) {
+        const availableAt = recent[recent.length - requestsPerMinute] + minute;
         quotaUntil = availableAt;
         wake = setTimeout(() => void pump(), Math.min(availableAt - now, quotaCheckMs));
         break;
@@ -107,16 +89,10 @@ async function pump() {
       if (Date.now() < cooldown) {
         throw new RateLimitError(cooldown);
       }
-      const [job] = waiting.splice(Math.max(0, visible), 1);
+      const job = waiting.shift()!;
       active++;
-      if (job.priority === "prefetch") {
-        prefetchActive = true;
-      }
       void job.run().catch(job.reject).finally(() => {
         active--;
-        if (job.priority === "prefetch") {
-          prefetchActive = false;
-        }
         void pump();
       });
     }
@@ -162,9 +138,10 @@ async function send(text: string, key: string, source: SourceLanguage) {
   return result.trim();
 }
 
-export async function translate(text: string, key: string, source: SourceLanguage = "en", priority: TranslationPriority = "visible") {
+export async function translate(text: string, key: string, source: SourceLanguage = "en") {
   const sentences = new Intl.Segmenter(source, { granularity: "sentence" });
-  const results = [];
+  const results: string[] = [];
+  const group: Promise<string>[] = [];
   let batch = "";
   let size = 0;
 
@@ -174,7 +151,10 @@ export async function translate(text: string, key: string, source: SourceLanguag
       const length = Array.from(part).length;
       if (size + length > requestCharLimit) {
         if (batch.trim()) {
-          results.push(await request(batch, key, source, priority, results.length));
+          group.push(request(batch, key, source));
+        }
+        if (group.length === maxConcurrent) {
+          results.push(...await Promise.all(group.splice(0)));
         }
         batch = "";
         size = 0;
@@ -186,7 +166,8 @@ export async function translate(text: string, key: string, source: SourceLanguag
   }
 
   if (batch.trim()) {
-    results.push(await request(batch, key, source, priority, results.length));
+    group.push(request(batch, key, source));
   }
+  results.push(...await Promise.all(group));
   return results.join("");
 }

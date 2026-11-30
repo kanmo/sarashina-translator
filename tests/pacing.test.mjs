@@ -4,7 +4,7 @@ import test from "node:test";
 
 const code = await readFile(new URL("../dist/api.js", import.meta.url), "utf8");
 const moduleUrl = "data:text/javascript," + encodeURIComponent(code);
-const requestCharLimit = 1000;
+const requestCharLimit = 2000;
 const requestsPerMinute = 30;
 const minuteMs = 60000;
 const retrySeconds = 12;
@@ -60,7 +60,7 @@ test("tabs and split requests share pacing and the server cooldown", async t => 
   assert.equal(await restarted.translate("日本語", "key", "ja"), "訳");
 });
 
-test("a visible request can pass prefetch while four HTTP slots are shared", async t => {
+test("four HTTP slots serve all batches in FIFO order", async t => {
   const { translate, requestStats } = await import(moduleUrl + "#parallel");
   const session = {};
   globalThis.chrome = { storage: { session: {
@@ -72,12 +72,11 @@ test("a visible request can pass prefetch while four HTTP slots are shared", asy
   t.mock.method(globalThis, "fetch", (_url, options) => new Promise(resolve => {
     active.push({ text: JSON.parse(options.body).text, finish: () => resolve(Response.json({ translated_text: "訳" })) });
   }));
-  const tasks = ["ahead", "later", "first", "second", "third", "fourth", "fifth"].map((text, index) =>
-    translate(text, "key", "en", index < 2 ? "prefetch" : "visible"));
+  const tasks = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh"].map(text => translate(text, "key"));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(requestStats(), { active: 4, queued: 3, quotaUntil: 0 });
   assert.equal(active.length, 4);
-  assert.equal(active.filter(item => ["ahead", "later"].includes(item.text)).length <= 1, true);
+  assert.deepEqual(active.map(item => item.text), ["first", "second", "third", "fourth"]);
   for (let index = 0; index < tasks.length; index++) {
     active[index].finish();
     await new Promise(resolve => setImmediate(resolve));
@@ -86,28 +85,26 @@ test("a visible request can pass prefetch while four HTTP slots are shared", asy
   assert.deepEqual(requestStats(), { active: 0, queued: 0, quotaUntil: 0 });
 });
 
-test("prefetch leaves the last two starts for visible text", async t => {
-  let now = minuteMs;
-  const session = { requestStarts: Array(requestsPerMinute - 2).fill(now) };
-  const starts = [];
+test("a single long node uses four 2000-code-point requests and preserves order", async t => {
+  const { translate } = await import(moduleUrl + "#long");
+  const session = {};
   globalThis.chrome = { storage: { session: {
     get: async () => ({ ...session }),
     set: async values => Object.assign(session, values)
   } } };
   t.after(() => { delete globalThis.chrome; });
-  t.mock.method(Date, "now", () => now);
-  t.mock.method(globalThis, "fetch", async (_url, options) => {
-    starts.push(JSON.parse(options.body).text);
-    return Response.json({ translated_text: "訳" });
-  });
-  const { translate } = await import(moduleUrl + "#reserve");
-  const ahead = assert.rejects(translate("ahead", "key", "en", "prefetch"), { prefetchAfter: now + minuteMs });
+  const releases = [];
+  t.mock.method(globalThis, "fetch", (_url, options) => new Promise(resolve => {
+    const input = Array.from(JSON.parse(options.body).text);
+    assert.equal(input.length, requestCharLimit);
+    releases.push(() => resolve(Response.json({ translated_text: input[0] })));
+  }));
+  const markers = ["🌍", "A", "B", "C"];
+  const result = translate(markers.map(mark => mark.repeat(requestCharLimit)).join(""), "key");
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(starts, []);
-  await translate("visible", "key");
-  assert.deepEqual(starts, ["visible"]);
-  now += minuteMs;
-  await ahead;
-  await translate("ahead", "key", "en", "prefetch");
-  assert.deepEqual(starts, ["visible", "ahead"]);
+  assert.equal(releases.length, 4);
+  for (const release of releases.reverse()) {
+    release();
+  }
+  assert.equal(await result, markers.join(""));
 });
