@@ -1,8 +1,9 @@
 import { RateLimitError, translate } from "./api.js";
 
-const storageReady = chrome.storage.local.setAccessLevel({
-  accessLevel: "TRUSTED_CONTEXTS"
-});
+import { readKey } from "./keys.js";
+
+// Migrate existing installations even before the first translation.
+chrome.runtime.onInstalled.addListener(async () => { await readKey(); });
 
 async function showStatus(tabId: number, text: string, title: string) {
   await Promise.all([
@@ -17,8 +18,7 @@ chrome.action.onClicked.addListener(async ({ id: tabId }) => {
   }
 
   try {
-    await storageReady;
-    const { apiKey } = await chrome.storage.local.get("apiKey");
+    const { key: apiKey } = await readKey();
     if (!apiKey) {
       await chrome.runtime.openOptionsPage();
       return;
@@ -48,8 +48,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
 
   async function run(text: string) {
-    await storageReady;
-    const { apiKey } = await chrome.storage.local.get("apiKey");
+    const { key: apiKey } = await readKey();
     if (!apiKey) {
       throw new Error("拡張設定で API キーを入力してください");
     }

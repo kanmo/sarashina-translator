@@ -1,24 +1,43 @@
+import { deleteKey, KeyMode, readKey, saveKey } from "./keys.js";
+
+const form = document.querySelector("form")!;
+const controls = document.querySelector("fieldset")!;
 const field = document.querySelector<HTMLInputElement>("#key")!;
+const remember = document.querySelector<HTMLInputElement>("#remember")!;
+const remove = document.querySelector<HTMLButtonElement>("#remove")!;
 const status = document.querySelector("output")!;
 
-await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-const { apiKey } = await chrome.storage.local.get("apiKey");
-if (apiKey) {
-  field.placeholder = "設定済み";
+async function refresh() {
+  const { key, mode } = await readKey();
+  field.value = "";
+  field.placeholder = key ? "設定済み" : "";
+  field.required = !key;
+  remember.checked = mode === KeyMode.Device;
+  remove.disabled = !key;
 }
 
-document.querySelector("form")!.addEventListener("submit", async event => {
-  event.preventDefault();
-  const key = field.value.trim();
-  if (!key || /[^\x21-\x7e]/.test(key)) {
-    status.value = "キーを確認してください";
-    return;
+async function update(operation: () => Promise<void>, message: string) {
+  controls.disabled = true;
+  try {
+    await operation();
+    await refresh();
+    status.value = message;
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : "設定を変更できませんでした";
+  } finally {
+    controls.disabled = false;
   }
+}
 
-  await chrome.storage.local.set({ apiKey: key });
-  field.value = "";
-  field.placeholder = "設定済み";
-  status.value = "保存しました";
+form.addEventListener("submit", event => {
+  event.preventDefault();
+  const mode = remember.checked ? KeyMode.Device : KeyMode.Session;
+  void update(() => saveKey(field.value, mode), "保存しました");
 });
 
-export {};
+remove.addEventListener("click", () => {
+  void update(deleteKey, "キーを削除しました");
+});
+
+await refresh();
+controls.disabled = false;

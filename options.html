@@ -4,15 +4,21 @@
 <title>Sarashina ページ翻訳の設定</title>
 <style>
   body { font: 1rem/1.6 system-ui; max-width: 34rem; margin: 8vh auto; padding: 1rem; }
-  input { width: 100%; box-sizing: border-box; padding: .6rem; margin-bottom: 1rem; }
+  fieldset { border: 0; margin: 0; padding: 0; }
+  input[type=password] { width: 100%; box-sizing: border-box; padding: .6rem; margin-bottom: 1rem; }
   button { padding: .4rem 1rem; }
 </style>
 <h1>Sarashina ページ翻訳</h1>
 <p>アイコンを押すと表示中の英文を優先し、ページ下部の読み込み済みの英文も順に Sarashina に送信します。もう一度押すと原文に戻ります。</p>
 <form>
-  <label for="key">Sarashina API キー</label>
-  <input id="key" type="password" autocomplete="off" required>
-  <button>保存</button>
+  <fieldset disabled>
+    <label for="key">Sarashina API キー</label>
+    <input id="key" type="password" autocomplete="off" required>
+    <label><input id="remember" type="checkbox"> この端末にAPIキーを保存する</label>
+    <p>通常はChromeの再起動や拡張の更新でキーが消えます。チェックすると、削除するまで端末に保存されます。</p>
+    <button type="submit">保存</button>
+    <button type="button" id="remove">キーを削除</button>
+  </fieldset>
   <output aria-live="polite"></output>
 </form>
 <script src="options.js" type="module"></script>

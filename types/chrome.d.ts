@@ -18,11 +18,16 @@ declare namespace chrome {
 
   namespace storage.local {
     function setAccessLevel(options: { accessLevel: "TRUSTED_CONTEXTS" }): Promise<void>;
-    function get(key: "apiKey"): Promise<{ apiKey?: string }>;
-    function set(values: { apiKey: string }): Promise<void>;
+    type Keys = { apiKey?: string; rememberedKey?: string };
+    function get(key: keyof Keys): Promise<Keys>;
+    function set(values: Keys): Promise<void>;
+    function remove(key: keyof Keys): Promise<void>;
   }
 
   namespace storage.session {
+    function get(key: "apiKey"): Promise<{ apiKey?: string }>;
+    function set(values: { apiKey: string }): Promise<void>;
+    function remove(key: "apiKey"): Promise<void>;
     type RequestTiming = { requestStarts?: number[]; retryAt?: number };
     function get(keys: (keyof RequestTiming)[]): Promise<RequestTiming>;
     function set(values: RequestTiming): Promise<void>;
@@ -42,6 +47,9 @@ declare namespace chrome {
   }
 
   namespace runtime {
+    namespace onInstalled {
+      function addListener(listener: () => void): void;
+    }
     const id: string | undefined;
     function openOptionsPage(): Promise<void>;
     function sendMessage(message: Extract<PageRequest, { type: "status" }>): Promise<unknown>;
