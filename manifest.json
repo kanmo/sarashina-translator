@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Sarashina ページ翻訳",
   "description": "Webページをスクロールに合わせて英語から日本語、日本語から英語に翻訳します。",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "permissions": [
     "activeTab",
     "scripting",
