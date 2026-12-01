@@ -4,9 +4,9 @@ Sarashina API を使って、閲覧中のページを英語から日本語へ、
 
 [Chrome ウェブストアからインストール](https://chromewebstore.google.com/detail/sarashina-%E3%83%9A%E3%83%BC%E3%82%B8%E7%BF%BB%E8%A8%B3/kpicaaaldinbladckfieddlefpappelp)
 
-| 翻訳前 | 翻訳後 |
+| 日本語 | English |
 | --- | --- |
-| ![翻訳前の記事](store/before.jpg) | ![同じ記事の翻訳結果](store/after.jpg) |
+| ![更級日記「門出」の日本語本文](docs/images/sarashina-diary-ja.jpg) | ![更級日記「門出」の英訳](docs/images/sarashina-diary-en.jpg) |
 
 ## ローカルで試す
 
