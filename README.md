@@ -8,6 +8,12 @@ Sarashina API を使って、閲覧中のページを英語から日本語へ、
 | --- | --- |
 | ![更級日記「門出」の日本語本文](docs/images/sarashina-diary-ja.jpg) | ![更級日記「門出」の英訳](docs/images/sarashina-diary-en.jpg) |
 
+## サポート
+
+Safari 版「更級ページ翻訳」と Chrome 版「Sarashina ページ翻訳」の不具合報告・ご質問・ご要望は [GitHub Issues](https://github.com/kanmo/sarashina-translator/issues) で受け付けています。
+
+不具合の報告には、ブラウザ名とバージョン、再現手順、エラーメッセージを添えてください。投稿は公開されるため、API キーや非公開のページ本文は伏せてください。
+
 ## ローカルで試す
 
 TypeScript のソースは `src/`、Chrome API の型定義は `types/` にあります。

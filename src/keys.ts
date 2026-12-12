@@ -8,9 +8,17 @@ export enum KeyMode {
   Device = "device"
 }
 
+export function isSafariExtension() {
+  return globalThis.location?.protocol === "safari-web-extension:";
+}
+
 async function withKeys<T>(operation: () => Promise<T>) {
   return navigator.locks.request(keyLock, async () => {
     const { local, session } = chrome.storage;
+    if (isSafariExtension()) {
+      await local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
+      return operation();
+    }
     await local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
     const legacy = await local.get(legacyKey);
 
@@ -25,7 +33,7 @@ async function withKeys<T>(operation: () => Promise<T>) {
 
 async function currentKey() {
   const { rememberedKey } = await chrome.storage.local.get(deviceKey);
-  if (rememberedKey) {
+  if (rememberedKey || isSafariExtension()) {
     return { key: rememberedKey, mode: KeyMode.Device };
   }
   const { apiKey } = await chrome.storage.session.get(legacyKey);
@@ -43,9 +51,11 @@ export function saveKey(input: string, mode: KeyMode) {
     if (!key || /[^\x21-\x7e]/.test(key)) {
       throw new Error("キーを確認してください");
     }
-    if (mode === KeyMode.Device) {
+    if (isSafariExtension() || mode === KeyMode.Device) {
       await chrome.storage.local.set({ rememberedKey: key });
-      await chrome.storage.session.remove(legacyKey);
+      if (!isSafariExtension()) {
+        await chrome.storage.session.remove(legacyKey);
+      }
       return;
     }
     await chrome.storage.session.set({ apiKey: key });
@@ -55,7 +65,9 @@ export function saveKey(input: string, mode: KeyMode) {
 
 export function deleteKey() {
   return withKeys(async () => {
-    await chrome.storage.session.remove(legacyKey);
+    if (!isSafariExtension()) {
+      await chrome.storage.session.remove(legacyKey);
+    }
     await chrome.storage.local.remove(deviceKey);
   });
 }

@@ -40,6 +40,7 @@ declare namespace chrome {
   }
 
   namespace action {
+    function setIcon(options: { tabId: number; path: string | Record<number, string> }): Promise<void>;
     function setBadgeText(options: { tabId: number; text: string }): Promise<void>;
     function setTitle(options: { tabId: number; title: string }): Promise<void>;
 
@@ -57,6 +58,10 @@ declare namespace chrome {
       target: { tabId: number }; func: (...args: T) => R; args?: T
     }): Promise<{ result: R }[]>;
     function executeScript(options: { target: { tabId: number }; files: string[] }): Promise<unknown>;
+  }
+
+  namespace permissions {
+    function request(permissions: { origins: string[] }): Promise<boolean>;
   }
 
   namespace runtime {

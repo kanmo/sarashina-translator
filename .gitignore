@@ -8,3 +8,20 @@ node_modules/
 # Chrome Web Store uploads
 /store/
 /sarashina-translator-*.zip
+
+# Xcode user settings and build products
+xcuserdata/
+*.xcuserstate
+DerivedData/
+/safari/build/
+*.xcarchive/
+*.xcresult/
+*.xcdistributionlogs/
+*.ipa
+*.dSYM/
+
+# Local signing credentials and profiles
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile

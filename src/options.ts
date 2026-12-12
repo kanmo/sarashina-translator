@@ -1,4 +1,4 @@
-import { deleteKey, KeyMode, readKey, saveKey } from "./keys.js";
+import { deleteKey, KeyMode, readKey, saveKey, isSafariExtension } from "./keys.js";
 
 const form = document.querySelector("form")!;
 const controls = document.querySelector("fieldset")!;
@@ -6,6 +6,12 @@ const field = document.querySelector<HTMLInputElement>("#key")!;
 const remember = document.querySelector<HTMLInputElement>("#remember")!;
 const remove = document.querySelector<HTMLButtonElement>("#remove")!;
 const status = document.querySelector("output")!;
+
+if (isSafariExtension()) {
+  remember.labels![0].hidden = true;
+  document.querySelector("#retention")!.textContent =
+    "API キーはこの端末の Safari 拡張に保存されます。「キーを削除」で消去できます。";
+}
 
 async function refresh() {
   const { key, mode } = await readKey();

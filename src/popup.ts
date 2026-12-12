@@ -1,4 +1,6 @@
-import { readKey } from "./keys.js";
+import { isSafariExtension, readKey } from "./keys.js";
+
+const apiHost = "https://api.sarashina.ai/*";
 
 const translate = document.querySelector<HTMLButtonElement>("#translate")!;
 const restore = document.querySelector<HTMLButtonElement>("#restore")!;
@@ -27,6 +29,13 @@ async function openPanel() {
       if (action === "restore") {
         await chrome.scripting.executeScript({ target, func: () => window.__sarashinaPageTranslation?.restore() });
       } else {
+        // Request the API host while the button click still grants user activation.
+        if (isSafariExtension() && !await chrome.permissions.request({ origins: [apiHost] })) {
+          status.value = "翻訳には api.sarashina.ai へのアクセス許可が必要です。";
+          translate.disabled = false;
+          restore.disabled = !source;
+          return;
+        }
         if (!(await readKey()).key) {
           await chrome.runtime.openOptionsPage();
           window.close();

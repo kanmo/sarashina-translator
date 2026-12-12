@@ -45,3 +45,17 @@ test("migrates only after copying, honors retention changes and deletes both cop
   await deleteKey();
   assert.deepEqual(local, {});
 });
+
+test("Safari keeps the API key in extension local storage across sessions", async t => {
+  const local = {};
+  globalThis.location = { protocol: "safari-web-extension:" };
+  globalThis.chrome = { storage: { local: storage(local) } };
+  delete chrome.storage.local.setAccessLevel;
+  t.after(() => { delete globalThis.location; delete globalThis.chrome; });
+
+  await saveKey("saved", KeyMode.Device);
+  assert.deepEqual(local, { rememberedKey: "saved" });
+  assert.deepEqual(await readKey(), { key: "saved", mode: KeyMode.Device });
+  await deleteKey();
+  assert.deepEqual(local, {});
+});

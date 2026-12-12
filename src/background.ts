@@ -1,13 +1,26 @@
 import { RateLimitError, requestStats, translate } from "./api.js";
 
-import { readKey } from "./keys.js";
+import { isSafariExtension, readKey } from "./keys.js";
+
+const translatingMark = "訳";
+const translatingIcons = {
+  16: "icons/translated-16.png",
+  32: "icons/translated-32.png",
+  48: "icons/translated-48.png",
+  128: "icons/translated-128.png"
+};
+const defaultIcons = { 16: "icons/16.png", 32: "icons/32.png", 48: "icons/48.png", 128: "icons/128.png" };
 
 // Migrate existing installations even before the first translation.
 chrome.runtime.onInstalled.addListener(async () => { await readKey(); });
 
 async function showStatus(tabId: number, text: string, title: string) {
+  // Safari fixes the native badge color, so the translation icons include the badge.
+  const safari = isSafariExtension();
+  const translating = text === translatingMark;
   await Promise.all([
-    chrome.action.setBadgeText({ tabId, text }),
+    safari && chrome.action.setIcon({ tabId, path: translating ? translatingIcons : defaultIcons }),
+    chrome.action.setBadgeText({ tabId, text: safari && translating ? "" : text }),
     chrome.action.setTitle({ tabId, title })
   ]);
 }
