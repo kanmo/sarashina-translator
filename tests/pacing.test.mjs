@@ -5,7 +5,7 @@ import test from "node:test";
 const code = await readFile(new URL("../dist/api.js", import.meta.url), "utf8");
 const moduleUrl = "data:text/javascript," + encodeURIComponent(code);
 const requestCharLimit = 2000;
-const requestsPerMinute = 30;
+const requestsPerMinute = 60;
 const minuteMs = 60000;
 const retrySeconds = 12;
 

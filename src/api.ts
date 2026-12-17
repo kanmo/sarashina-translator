@@ -1,7 +1,7 @@
 const endpoint = "https://api.sarashina.ai/v1/translate";
 const requestCharLimit = 2000;
 const timeoutMs = 25000;
-const requestsPerMinute = 30;
+const requestsPerMinute = 60;
 const windowSeconds = 60;
 // Recheck storage before Chrome's worker idle timeout during long waits.
 const quotaCheckMs = 20000;
